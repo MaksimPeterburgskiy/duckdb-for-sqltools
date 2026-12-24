@@ -14,10 +14,11 @@
     "skipLibCheck": true,
     "declaration": false,
     "target": "esnext",
-		"outDir": "out"
+    "outDir": "out"
   },
   "include": [
-    "src/**/*"
+    "src/**/*",
+    "test/**/*"
   ],
   "exclude": [
     "node_modules"

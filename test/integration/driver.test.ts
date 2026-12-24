@@ -1,15 +1,20 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DuckDBInstance } from '@duckdb/node-api';
-import { ContextValue } from '@sqltools/types';
+import { ContextValue, NSDatabase } from '@sqltools/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import DuckDBDriver from '../../src/ls/driver';
 
 const drivers: DuckDBDriver[] = [];
 const temporaryDirectories: string[] = [];
 
-function createDriver(database: string, options: Record<string, unknown> = {}): DuckDBDriver {
+function createDriver(
+  database: string,
+  options: Record<string, unknown> = {},
+  folders: { name: string; uri: string }[] = [],
+): DuckDBDriver {
   const driver = new DuckDBDriver({
     id: `test-${drivers.length}`,
     name: 'DuckDB test',
@@ -20,7 +25,7 @@ function createDriver(database: string, options: Record<string, unknown> = {}): 
     isConnected: false,
     isActive: false,
     ...options,
-  }, async () => []);
+  }, async () => folders);
 
   // SQLTools normally installs and resolves driver dependencies in its data directory.
   // Integration tests deliberately use this workspace's pinned package instead.
@@ -86,6 +91,49 @@ describe('DuckDBDriver native lifecycle and results', () => {
     expect(empty.results).toEqual([]);
     expect(duplicates.cols).toEqual(['repeated', 'repeated:1']);
     expect(duplicates.results).toEqual([{ repeated: 1, 'repeated:1': 2 }]);
+  });
+
+  it('preserves every positional value when labels collide with suffixes or object keys', async () => {
+    const driver = createDriver(':memory:');
+    const [result, empty] = await driver.query(`
+      SELECT 1 AS x, 2 AS x, 3 AS "x:1", 4 AS "__proto__", 5 AS constructor, 6 AS constructor;
+      SELECT 1 AS "x:1", 2 AS x, 3 AS x WHERE FALSE;
+    `);
+    expect(result.cols).toEqual(['x', 'x:2', 'x:1', '__proto__', 'constructor', 'constructor:1']);
+    expect(Object.values(JSON.parse(JSON.stringify(result.results[0])))).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(empty.cols).toEqual(['x:1', 'x', 'x:2']);
+  });
+
+  it('preserves temporal infinities, including nested values', async () => {
+    const driver = createDriver(':memory:');
+    const [result] = await driver.query(`
+      SELECT 'infinity'::DATE AS d, '-infinity'::TIMESTAMP_S AS s,
+             ['infinity'::TIMESTAMP_MS, NULL] AS ms, '-infinity'::TIMESTAMP_NS AS ns
+    `);
+    expect(result.results).toEqual([{
+      d: 'infinity', s: '-infinity', ms: ['infinity', null], ns: '-infinity',
+    }]);
+  });
+
+  it('reports changed row counts without confusing RETURNING with a count', async () => {
+    const driver = createDriver(':memory:');
+    const [, insert, update, returning] = await driver.query(`
+      CREATE TABLE data (id INT);
+      INSERT INTO data VALUES (1), (2);
+      UPDATE data SET id = 3 WHERE false;
+      DELETE FROM data RETURNING id;
+    `);
+    expect(insert.messages[0]).toContain('2 rows changed');
+    expect(update.messages[0]).toContain('0 rows changed');
+    expect(returning.results).toHaveLength(2);
+    expect(returning.messages[0]).toContain('returned 2 rows');
+  });
+
+  it('treats empty SQL as a no-op and still reports invalid SQL', async () => {
+    const driver = createDriver(':memory:');
+    const [empty] = await driver.query('; -- no statement\n /* ... */ ;');
+    expect(empty.messages).toEqual(['No statements to run.']);
+    await expect(driver.query('/* unterminated')).rejects.toThrow(/unterminated/i);
   });
 
   it('returns a separate result for every statement and serializes concurrent operations', async () => {
@@ -165,6 +213,20 @@ describe('DuckDBDriver native lifecycle and results', () => {
     expect(order).toEqual(['first:start', 'first:end', 'second']);
   });
 
+  it('opens existing files with a relative prefix before the workspace placeholder', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'sqltools-duckdb-'));
+    temporaryDirectories.push(directory);
+    const setup = createDriver(path.join(directory, 'warehouse.duckdb'));
+    await setup.query('CREATE TABLE data AS SELECT 42 AS answer');
+    await setup.close();
+
+    const driver = createDriver('./${workspaceFolder:analytics}/warehouse.duckdb', {
+      accessMode: 'Read Only',
+    }, [{ name: 'analytics', uri: pathToFileURL(directory).href }]);
+    const [result] = await driver.query('SELECT * FROM data');
+    expect(result.results).toEqual([{ answer: 42 }]);
+  });
+
   it('opens an existing database read-only and releases its file lock on close', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'sqltools-duckdb-'));
     temporaryDirectories.push(directory);
@@ -210,6 +272,56 @@ describe('DuckDBDriver native lifecycle and results', () => {
     await expect(replacementConnection.run('CREATE TABLE recovered (id INTEGER)')).resolves.toBeDefined();
     replacementConnection.closeSync();
     replacement.closeSync();
+  });
+
+  it('recreates typed, defaulted and overloaded macros without changing the active transaction', async () => {
+    const driver = createDriver(':memory:');
+    await driver.query(`
+      ATTACH ':memory:' AS "other.db";
+      CREATE MACRO "other.db".main."my macro"("my arg" INTEGER, y := [2, 3], z := 'a,b')
+        AS "my arg" + y[1] + length(z);
+      CREATE MACRO plus_one(x) AS x + 1, (x, y) AS x + y;
+      CREATE TEMP MACRO tab("select" := 7) AS TABLE SELECT "select" AS answer;
+    `);
+    const catalogs = await driver.getChildrenForItem({ item: { type: ContextValue.CONNECTION } as any });
+    expect(catalogs).toContainEqual(expect.objectContaining({ label: 'temp' }));
+    for (const [name, target] of [
+      ['my macro', '"other.db".main."my macro"'],
+      ['plus_one', 'plus_one'],
+      ['tab', 'temp.main.tab'],
+    ]) {
+      if (name === 'tab') await driver.query('SET errors_as_json = true');
+      const [item] = await driver.searchItems(ContextValue.FUNCTION, name);
+      await driver.query('BEGIN');
+      const ddl = await driver.getDefinitionForItem({ item: item as NSDatabase.IFunction });
+      await driver.query(`DROP MACRO ${target}; ${ddl}`);
+      await driver.query('COMMIT');
+    }
+    const [result] = await driver.query(`
+      SELECT "other.db".main."my macro"(1) AS val, plus_one(1) AS a, plus_one(2, 3) AS b, answer FROM tab();
+    `);
+    expect(result.results).toEqual([{ val: '6', a: 2, b: 5, answer: 7 }]);
+  });
+
+  it('omits generated columns from executable inserts while keeping writable defaults', async () => {
+    const driver = createDriver(':memory:');
+    await driver.query(`
+      CREATE TABLE "sales (2026)" (
+        a INTEGER DEFAULT 2,
+        "price, total" DECIMAL(12, 2) GENERATED ALWAYS AS (a * 2),
+        "O'Brien" VARCHAR DEFAULT ' GENERATED ALWAYS AS(',
+        "double""quote" AS (a + 3)
+      )
+    `);
+    const [item] = await driver.searchItems(ContextValue.TABLE, 'sales');
+    const table = item as NSDatabase.ITable;
+    const [group] = await driver.getChildrenForItem({ item: table });
+    const columns = await driver.getChildrenForItem({ item: group, parent: table }) as NSDatabase.IColumn[];
+    const insert = await driver.getInsertQuery({ item: table, columns });
+    expect(insert).toContain("O''Brien:VARCHAR");
+    const filled = insert.replace(/\$\{1:[^}]+\}/, '4').replace(/\$\{2:[^}]+\}/, 'test');
+    const [, rows] = await driver.query(`${filled} SELECT * FROM "sales (2026)"`);
+    expect(rows.results).toEqual([{ a: 4, 'price, total': '8.00', "O'Brien": 'test', 'double"quote': 7 }]);
   });
 
   it('maps DuckDB metadata, definitions, snippets, and keywords into SQLTools', async () => {
@@ -290,6 +402,11 @@ describe('DuckDBDriver native lifecycle and results', () => {
         }),
       })]),
     );
+    expect(await driver.getCompletionsForRawQuery('', -1)).toBeNull();
+    const generic = await driver.searchItems(ContextValue.COLUMN, 'payload', {
+      tables: [{ label: 'events', database: 'analytics' }],
+    });
+    expect(generic).toContainEqual(expect.objectContaining({ label: 'payload', schema: 'analytics' }));
     const [autocompleteState] = await driver.query(`
       SELECT installed, loaded
       FROM duckdb_extensions()

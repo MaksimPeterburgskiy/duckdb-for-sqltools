@@ -140,7 +140,7 @@ jobs:
           - name: Windows x64
             os: windows-2025
           - name: macOS arm64
-            os: macos-15
+            os: macos-26
     steps:
       - name: Check out release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,13 +149,13 @@ jobs:
           persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22
-          cache: pnpm
+          package-manager-cache: false
 
       - name: Report native runtime
         shell: bash
@@ -188,13 +188,13 @@ jobs:
           persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22
-          cache: pnpm
+          package-manager-cache: false
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -216,26 +216,23 @@ jobs:
             exit 1
           fi
 
-          if unzip -Z1 "$expected" | grep -E 'extension/node_modules/@duckdb/|\.node$'; then
-            echo "The VSIX must not bundle host-specific native binaries."
-            exit 1
-          fi
+          bash .github/scripts/check-vsix.sh "$expected"
 
           manifest_file="$(mktemp)"
           unzip -p "$expected" extension/package.json > "$manifest_file"
-          node -e '
-            const manifest = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-            const expectedVersion = process.argv[2];
+          node - "$manifest_file" "$VERSION" <<'NODE'
+            const manifest = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));
+            const expectedVersion = process.argv[3];
             if (manifest.publisher !== "MaksimPeterburgskiy") throw new Error(`Unexpected publisher: ${manifest.publisher}`);
             if (manifest.name !== "duckdb-for-sqltools") throw new Error(`Unexpected name: ${manifest.name}`);
             if (manifest.version !== expectedVersion) throw new Error(`Unexpected version: ${manifest.version}`);
-          ' "$manifest_file" "$VERSION"
+          NODE
 
           sha256sum "$expected" > "$expected.sha256"
           echo "vsix_name=$expected" >> "$GITHUB_OUTPUT"
 
       - name: Upload release candidate
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-candidate-${{ needs.version.outputs.version }}
           path: |
@@ -262,7 +259,7 @@ jobs:
           persist-credentials: false
 
       - name: Download release candidate
-        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-candidate-${{ needs.version.outputs.version }}
           path: release-candidate
@@ -327,9 +324,8 @@ jobs:
   publish-marketplaces:
     name: Publish to marketplaces
     # Runs before the GitHub release is undrafted: if a marketplace publish
-    # fails, the draft stays in place and dispatching the same bump resumes
-    # the release. Both publish steps skip versions that already exist, so
-    # the resume run is idempotent.
+    # fails, rerun failed jobs to retain the original SHA and release candidate.
+    # Both marketplace clients skip versions that already exist.
     needs: [version, package]
     environment:
       name: release
@@ -347,20 +343,20 @@ jobs:
           persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22
-          cache: pnpm
+          package-manager-cache: false
 
       - name: Install dependencies
         id: install
         run: pnpm install --frozen-lockfile
 
       - name: Download release candidate
-        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-candidate-${{ needs.version.outputs.version }}
           path: release-candidate
@@ -371,7 +367,7 @@ jobs:
         run: sha256sum --check "${{ needs.package.outputs.vsix_name }}.sha256"
 
       - name: Log in to Azure via OIDC
-        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}

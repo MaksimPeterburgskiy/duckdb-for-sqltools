@@ -1,11 +1,12 @@
 allowBuilds:
   '@vscode/vsce-sign': true
-  cpu-features: true
+  cpu-features: false
   esbuild: true
-  keytar: true
-  ssh2: true
+  ssh2: false
 
 overrides:
+  # VSCE 4.1 still requests minimatch 10. Remove when it supports a patched major.
+  '@vscode/vsce>minimatch': 11.0.22
   esbuild: 0.28.2
 
 # Supply-chain checks on top of pnpm 11's default 24h minimumReleaseAge.

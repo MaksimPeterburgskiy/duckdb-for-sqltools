@@ -30,6 +30,16 @@ describe('workspace paths', () => {
     expect(collapseWorkspacePath(database, context)).toBe(database);
   });
 
+  it('does not rewrite or silently open a path in an ambiguous workspace', () => {
+    const folders = { workspaceFolders: [
+      ...context.workspaceFolders,
+      { name: 'analytics', fsPath: path.join(workspaceRoot, 'other') },
+    ] };
+    const database = path.join(workspaceRoot, 'other', 'data.db');
+    expect(collapseWorkspacePath(database, folders)).toBe(database);
+    expect(() => expandWorkspacePath('${workspaceFolder:analytics}/data.db', folders)).toThrow(/ambiguous/);
+  });
+
   it('reports a saved workspace that is not open', () => {
     expect(() => expandWorkspacePath('${workspaceFolder:missing}/warehouse.duckdb', context))
       .toThrow('Workspace folder "missing" is not open.');
@@ -61,6 +71,7 @@ describe('parseBeforeSaveConnection', () => {
 
     expect(saved.accessMode).toBe(ACCESS_MODES.readOnly);
     expect(resolved.accessMode).toBe(ACCESS_MODES.readOnly);
+    expect(resolved.database).toBe('/tmp/legacy-default.duckdb');
   });
 
   it('stores local files and option directories relative to the workspace', () => {
@@ -157,6 +168,18 @@ describe('parseBeforeSaveConnection', () => {
     expect(result.initializationSql).toBe('SET threads = 2;');
   });
 
+  it('keeps MotherDuck credentials out of the advanced options', () => {
+    const connInfo = {
+      connectionMethod: CONNECTION_METHODS.motherDuck,
+      motherDuckDatabase: 'MD:analytics',
+      useToken: TOKEN_MODES.ask,
+    };
+    expect(parseBeforeSaveConnection({ connInfo }).database).toBe('md:analytics');
+    expect(() => parseBeforeSaveConnection({
+      connInfo: { ...connInfo, duckdbOptions: { MotherDuck_Token: 'secret' } },
+    })).toThrow(/token storage/);
+  });
+
   it('rejects plaintext MotherDuck tokens embedded in URIs', () => {
     expect(() => parseBeforeSaveConnection({
       connInfo: {
@@ -221,7 +244,7 @@ describe('parseBeforeEditConnection', () => {
 });
 
 describe('resolveConnectionPaths', () => {
-  it('expands workspace paths and supplies the legacy alias at runtime', () => {
+  it('expands workspace paths at runtime', () => {
     const result = resolveConnectionPaths({
       database: '${workspaceFolder:analytics}/warehouse.duckdb',
       duckdbOptions: {
@@ -230,7 +253,6 @@ describe('resolveConnectionPaths', () => {
     }, context);
 
     expect(result.database).toBe(path.join(workspaceRoot, 'warehouse.duckdb'));
-    expect(result.databaseFilePath).toBe(result.database);
     expect(result.duckdbOptions?.extension_directory)
       .toBe(path.join(workspaceRoot, '.duckdb', 'extensions'));
   });

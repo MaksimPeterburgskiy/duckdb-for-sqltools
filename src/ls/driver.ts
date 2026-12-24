@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { URI } from 'vscode-uri';
+import { resolveConnectionPaths } from '../connection-parser';
 import AbstractDriver from '@sqltools/base-driver';
 import {
   Arg0,
@@ -10,10 +12,11 @@ import {
 import type {
   DuckDBConnection,
   DuckDBInstance,
-  DuckDBResultReader,
 } from '@duckdb/node-api';
 import keywordsCompletion from './keywords';
 import queries from './queries';
+import { generatedColumns, macroDefinition, type MacroDefinition } from './definitions';
+import { readResults } from './results';
 import { qualifiedName } from './sql';
 import { devDependencies } from '../../package.json';
 
@@ -91,7 +94,7 @@ function fullyQualifyDefinition(item: NSDatabase.DefinableItem, sql: string): st
   const replacement = qualifiedName(owner.database, owner.schema, owner.label);
 
   if (item.type === ContextValue.TABLE || item.type === ContextValue.VIEW) {
-    const marker = /^CREATE\s+(?:OR\s+REPLACE\s+)?(?:TABLE|VIEW)\b/i.exec(sql);
+    const marker = /^CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(?:TABLE|VIEW)\b/i.exec(sql);
     return marker ? replaceDefinitionIdentifier(sql, marker[0].length, replacement) : sql;
   }
 
@@ -141,60 +144,28 @@ export default class DuckDBDriver
     return this.requireDep(NODE_API_PACKAGE) as DuckDBNodeApi;
   }
 
-  private get configuredDatabase(): string {
-    if (this.credentials.connectionMethod === 'In-Memory') {
-      return ':memory:';
-    }
-
-    if (this.credentials.connectionMethod === 'MotherDuck') {
-      const configured = this.credentials.database?.trim();
-      return configured?.startsWith('md:') ? configured : `md:${configured || ''}`;
-    }
-
-    return this.credentials.database || this.credentials.databaseFilePath || ':memory:';
-  }
-
-  private async resolveDatabase(): Promise<string> {
-    const database = this.configuredDatabase;
-    if (
-      database === ':memory:'
-      || database.startsWith('md:')
-      || (/^[a-z][a-z0-9+.-]*:/i.test(database) && !/^[a-z]:[\\/]/i.test(database))
-    ) {
-      return database;
-    }
-    return this.toAbsolutePath(database);
-  }
-
-  private instanceOptions(): Record<string, string> {
-    const options = Object.fromEntries(
-      Object.entries(this.credentials.duckdbOptions || {})
-        .filter(([, value]) => value !== undefined && value !== null && value !== '')
-        .map(([key, value]) => [key, String(value)]),
-    );
-
-    if (this.configuredDatabase === ':memory:') {
-      options.access_mode = 'READ_WRITE';
-    } else if (this.credentials.accessMode === 'Read Only' || !this.credentials.accessMode) {
-      options.access_mode = 'READ_ONLY';
-    } else if (this.credentials.accessMode === 'Read/Write') {
-      options.access_mode = 'READ_WRITE';
-    } else {
-      options.access_mode = 'AUTOMATIC';
-    }
-
-    if (this.configuredDatabase.startsWith('md:') && this.credentials.password) {
-      options.motherduck_token = this.credentials.password;
-    }
-
-    return options;
-  }
-
   private async createConnection(): Promise<DuckDBConnection> {
-    const database = await this.resolveDatabase();
-    const instance = database === ':memory:'
-      ? await this.nodeApi.DuckDBInstance.create(database, this.instanceOptions())
-      : await this.nodeApi.DuckDBInstance.fromCache(database, this.instanceOptions());
+    const { database, databaseFilePath, duckdbOptions, password } = this.credentials;
+    const paths = [database ?? databaseFilePath, duckdbOptions?.temp_directory, duckdbOptions?.extension_directory];
+    const folders = paths.some(path => typeof path === 'string' && path.startsWith('${workspaceFolder:'))
+      ? await this.getWorkspaceFolders() : [];
+    const resolved = resolveConnectionPaths(this.credentials, {
+      workspaceFolders: folders?.map(folder => ({ name: folder.name, fsPath: URI.parse(folder.uri).fsPath })),
+    });
+    // SQLTools also recognizes workspace placeholders inside relative paths.
+    const file = resolved.database === ':memory:' || /^[a-z][a-z0-9+.-]*:/i.test(resolved.database)
+      ? resolved.database
+      : await this.toAbsolutePath(resolved.database);
+    const options = Object.fromEntries(
+      Object.entries(resolved.duckdbOptions || {}).map(([key, value]) => [key, String(value)]),
+    );
+    options.access_mode = file === ':memory:' || resolved.accessMode === 'Read/Write'
+      ? 'READ_WRITE' : resolved.accessMode === 'Read Only' ? 'READ_ONLY' : 'AUTOMATIC';
+    if (file.startsWith('md:') && password) options.motherduck_token = password;
+
+    const instance = file === ':memory:'
+      ? await this.nodeApi.DuckDBInstance.create(file, options)
+      : await this.nodeApi.DuckDBInstance.fromCache(file, options);
     let connection: DuckDBConnection | undefined;
 
     try {
@@ -286,36 +257,23 @@ export default class DuckDBDriver
     }
   }
 
-  private resultFromReader<Q>(
-    reader: DuckDBResultReader,
-    query: Q,
-    requestId?: string,
-  ): NSDatabase.IResult {
-    const rows = reader.getRowObjectsJson();
-    const affected = reader.rowsChanged;
-    const messages = rows.length
-      ? [`Successfully returned ${rows.length} row${rows.length === 1 ? '' : 's'}.`]
-      : affected > 0
-        ? [`Query executed successfully; ${affected} row${affected === 1 ? '' : 's'} changed.`]
-        : ['Query executed successfully; no rows returned.'];
-
-    return {
-      requestId,
-      resultId: randomUUID(),
-      connId: this.getId(),
-      cols: reader.deduplicatedColumnNames(),
-      messages,
-      query,
-      results: rows,
-    } as NSDatabase.IResult;
-  }
-
-  private async executeStatements<Q>(
+  private async executeStatements(
     connection: DuckDBConnection,
-    query: Q,
     sql: string,
-    requestId?: string,
+    requestId: string = randomUUID(),
   ): Promise<NSDatabase.IResult[]> {
+    // DuckDB 1.5's native extractor throws "Error in native callback" for
+    // empty input. Leave strings, unterminated comments and actual SQL to it.
+    const leadingTrivia = /[;\s]+|--[^\r\n]*|\/\*[\s\S]*?\*\//y;
+    while (leadingTrivia.lastIndex < sql.length && leadingTrivia.test(sql)) {
+      // Sticky matching stops at the first SQL token.
+    }
+    if (leadingTrivia.lastIndex === sql.length) {
+      return [{
+        requestId, resultId: randomUUID(), connId: this.getId(), query: sql,
+        cols: [], results: [], messages: ['No statements to run.'],
+      }];
+    }
     const extracted = await connection.extractStatements(sql);
     const results: NSDatabase.IResult[] = [];
 
@@ -323,7 +281,17 @@ export default class DuckDBDriver
       const statement = await extracted.prepare(index);
       try {
         const reader = await statement.runAndReadAll();
-        results.push(this.resultFromReader(reader, query, requestId));
+        try {
+          results.push({
+            requestId,
+            resultId: randomUUID(),
+            connId: this.getId(),
+            query: sql,
+            ...readResults(reader, this.nodeApi),
+          });
+        } finally {
+          reader.closeSync();
+        }
       } finally {
         statement.destroySync();
       }
@@ -332,14 +300,8 @@ export default class DuckDBDriver
     return results;
   }
 
-  public query: typeof AbstractDriver.prototype.query = async (query, opt = {}) => {
-    const sql = String(query);
-    return this.runExclusive(connection => this.executeStatements(
-      connection,
-      query,
-      sql,
-      opt.requestId,
-    ));
+  public query: IConnectionDriver['query'] = async (query, opt = {}) => {
+    return this.runExclusive(connection => this.executeStatements(connection, String(query), opt.requestId));
   };
 
   public async testConnection(): Promise<void> {
@@ -427,7 +389,22 @@ export default class DuckDBDriver
   }
 
   public getDefinitionForItem({ item }: Arg0<IConnectionDriver['getDefinitionForItem']>): Promise<string> {
-    return this.queryResults<{ sql: string }>(this.queries.fetchDefinition(item))
+    const sql = this.queries.fetchDefinition(item);
+    if (item.type === ContextValue.FUNCTION) {
+      return this.runExclusive(async connection => {
+        const reader = await connection.runAndReadAll(sql);
+        try {
+          const rows = reader.getRowObjectsJson();
+          const first = rows[0];
+          if (!first) return '';
+          if (!first.macro_definition) return `${first.function_name} ${first.function_type}`;
+          return await macroDefinition(connection, rows as unknown as MacroDefinition[]);
+        } finally {
+          reader.closeSync();
+        }
+      });
+    }
+    return this.queryResults<{ sql: string }>(sql)
       .then(rows => fullyQualifyDefinition(item, rows[0]?.sql || ''));
   }
 
@@ -435,6 +412,8 @@ export default class DuckDBDriver
     text: string,
     currentOffset: number,
   ): Promise<any[]> => this.runExclusive(async connection => {
+    // SQLTools supplies -1 for a blank line, without the document position.
+    if (currentOffset < 0) return null as unknown as any[];
     const extensionReader = await connection.runAndReadAll(`
       SELECT loaded
       FROM duckdb_extensions()
@@ -451,18 +430,21 @@ export default class DuckDBDriver
       { query_text: queryText },
     );
     const end = positionAt(text, currentOffset);
+    const starts = new Map<number, ReturnType<typeof positionAt>>();
     return reader.getRowObjectsJson().flatMap(row => {
       if (typeof row.suggestion !== 'string') return [];
-      const suggestionStart = typeof row.suggestion_start === 'number'
-        ? row.suggestion_start
-        : Number(row.suggestion_start);
-      const startOffset = Number.isSafeInteger(suggestionStart)
-        ? utf8ByteOffsetToUtf16(queryText, Math.max(0, suggestionStart))
-        : currentOffset;
+      const offset = Number(row.suggestion_start);
+      if (!Number.isSafeInteger(offset) || offset < 0) return [];
+      let start = starts.get(offset);
+      if (!start) {
+        start = positionAt(text, utf8ByteOffsetToUtf16(queryText, offset));
+        starts.set(offset, start);
+      }
+      if (start.line !== end.line) return [];
       return [{
         label: row.suggestion.trimEnd() || row.suggestion,
         textEdit: {
-          range: { start: positionAt(text, startOffset), end },
+          range: { start, end },
           newText: row.suggestion,
         },
       }];
@@ -473,7 +455,10 @@ export default class DuckDBDriver
     item,
     columns,
   }: Arg0<IConnectionDriver['getInsertQuery']>): Promise<string> {
-    return this.queries.insertQuery(item, columns);
+    if (!columns?.length) return this.queries.insertQuery(item);
+    const ddl = await this.getDefinitionForItem({ item });
+    const generated = generatedColumns(ddl);
+    return this.queries.insertQuery(item, columns.filter(column => !generated.has(column.label)));
   }
 
   public getStaticCompletions = async () => {

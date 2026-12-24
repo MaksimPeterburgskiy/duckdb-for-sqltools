@@ -30,7 +30,7 @@ jobs:
           - name: Windows x64
             os: windows-2025
           - name: macOS arm64
-            os: macos-15
+            os: macos-26
 
     steps:
       - name: Check out repository
@@ -39,10 +39,10 @@ jobs:
           persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22
           cache: pnpm
@@ -81,10 +81,10 @@ jobs:
           persist-credentials: false
 
       - name: Install pnpm
-        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22
           cache: pnpm
@@ -95,16 +95,13 @@ jobs:
       - name: Package VSIX
         run: pnpm package
 
-      - name: Check VSIX for native binaries
+      - name: Check packaged extension
         shell: bash
         run: |
-          if unzip -Z1 ./*.vsix | grep -E 'extension/node_modules/@duckdb/|\.node$'; then
-            echo "The VSIX must not bundle host-specific native binaries."
-            exit 1
-          fi
+          bash .github/scripts/check-vsix.sh ./*.vsix
 
       - name: Upload tested VSIX
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: duckdb-for-sqltools-vsix-${{ github.sha }}
           path: "duckdb-for-sqltools-*.vsix"
@@ -119,7 +116,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Review dependency changes
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: moderate
           # Everything here is a devDependency, and the bundled ones ship in

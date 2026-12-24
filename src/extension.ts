@@ -6,7 +6,6 @@ import {
   isMotherDuckConnection,
   parseBeforeEditConnection,
   parseBeforeSaveConnection,
-  resolveConnectionPaths,
 } from './connection-parser';
 import {
   CONFLICTING_DUCKDB_EXTENSION_ID,
@@ -77,8 +76,10 @@ export async function activate(extContext: ExtensionContext): Promise<IDriverExt
     parseBeforeEditConnection: ({ connInfo }) =>
       parseBeforeEditConnection({ connInfo }, getWorkspaceContext()),
     resolveConnection: ({ connInfo }) => {
-      const resolved = resolveConnectionPaths(connInfo, getWorkspaceContext());
-      if (isMotherDuckConnection(resolved) && resolved.password === undefined) {
+      // SQLTools keys active connections by the stored database. Expand paths
+      // only in the driver, which also handles auto-connect without this hook.
+      const resolved = { ...connInfo };
+      if (isMotherDuckConnection(resolved) && !resolved.password) {
         // The returned API is public to every installed extension. Ask SQLTools
         // for the token during its normal connection flow instead of resolving
         // a credential here and exposing it to the caller.
