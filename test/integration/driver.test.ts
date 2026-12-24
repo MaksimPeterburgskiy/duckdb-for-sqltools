@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { ContextValue, NSDatabase } from '@sqltools/types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -9,7 +10,11 @@ import DuckDBDriver from '../../src/ls/driver';
 const drivers: DuckDBDriver[] = [];
 const temporaryDirectories: string[] = [];
 
-function createDriver(database: string, options: Record<string, unknown> = {}): DuckDBDriver {
+function createDriver(
+  database: string,
+  options: Record<string, unknown> = {},
+  folders: { name: string; uri: string }[] = [],
+): DuckDBDriver {
   const driver = new DuckDBDriver({
     id: `test-${drivers.length}`,
     name: 'DuckDB test',
@@ -20,7 +25,7 @@ function createDriver(database: string, options: Record<string, unknown> = {}): 
     isConnected: false,
     isActive: false,
     ...options,
-  }, async () => []);
+  }, async () => folders);
 
   // SQLTools normally installs and resolves driver dependencies in its data directory.
   // Integration tests deliberately use this workspace's pinned package instead.
@@ -206,6 +211,20 @@ describe('DuckDBDriver native lifecycle and results', () => {
       new Promise((_, reject) => setTimeout(() => reject(new Error('close deadlocked')), 1_000)),
     ]);
     expect(order).toEqual(['first:start', 'first:end', 'second']);
+  });
+
+  it('opens existing files with a relative prefix before the workspace placeholder', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'sqltools-duckdb-'));
+    temporaryDirectories.push(directory);
+    const setup = createDriver(path.join(directory, 'warehouse.duckdb'));
+    await setup.query('CREATE TABLE data AS SELECT 42 AS answer');
+    await setup.close();
+
+    const driver = createDriver('./${workspaceFolder:analytics}/warehouse.duckdb', {
+      accessMode: 'Read Only',
+    }, [{ name: 'analytics', uri: pathToFileURL(directory).href }]);
+    const [result] = await driver.query('SELECT * FROM data');
+    expect(result.results).toEqual([{ answer: 42 }]);
   });
 
   it('opens an existing database read-only and releases its file lock on close', async () => {

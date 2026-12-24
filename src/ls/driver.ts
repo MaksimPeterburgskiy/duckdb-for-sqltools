@@ -152,7 +152,10 @@ export default class DuckDBDriver
     const resolved = resolveConnectionPaths(this.credentials, {
       workspaceFolders: folders?.map(folder => ({ name: folder.name, fsPath: URI.parse(folder.uri).fsPath })),
     });
-    const file = resolved.database;
+    // SQLTools also recognizes workspace placeholders inside relative paths.
+    const file = resolved.database === ':memory:' || /^[a-z][a-z0-9+.-]*:/i.test(resolved.database)
+      ? resolved.database
+      : await this.toAbsolutePath(resolved.database);
     const options = Object.fromEntries(
       Object.entries(resolved.duckdbOptions || {}).map(([key, value]) => [key, String(value)]),
     );
