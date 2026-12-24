@@ -37,7 +37,7 @@ code --install-extension MaksimPeterburgskiy.duckdb-for-sqltools
 
 To install a specific build instead, download the VSIX from a [GitHub release](https://github.com/MaksimPeterburgskiy/duckdb-for-sqltools/releases/latest) and use **Extensions: Install from VSIX...**.
 
-> **Requirements:** VS Code 1.87 or newer. The extension installs the matching native DuckDB package for your platform on first connect.
+Use VS Code 1.87 or newer and install Node.js with npm on the machine running SQLTools. Node.js 22.18 or newer is recommended. On your first connection, accept SQLTools’ **Enable now** prompt and reload VS Code. You can also set `"sqltools.useNodeRuntime": true` in settings. Approve the prompt to install the matching native DuckDB package.
 
 ## Features
 
@@ -59,7 +59,7 @@ To install a specific build instead, download the VSIX from a [GitHub release](h
 
 ### Autocomplete
 - DuckDB keyword completion plus catalog-aware table and column completion
-- Context-aware `sql_auto_complete()` suggestions when trusted initialization SQL has loaded DuckDB's official `autocomplete` extension
+- Context-aware `sql_auto_complete()` suggestions using DuckDB's built-in `autocomplete` extension
 
 The explorer uses `information_schema` for portable catalog data and DuckDB's metadata functions for everything the information schema does not expose: database access state, constraint expressions, indexes, sequences, macros, and user-defined types.
 
@@ -86,7 +86,7 @@ Within one SQLTools process, DuckDB caches file-backed instances by path. Discon
 
 ### MotherDuck credentials
 
-The default **Ask on connect** mode keeps the token out of saved settings. The plaintext option is available for unattended connections, but stores the token in SQLTools user or workspace JSON. The extension rejects a `motherduck_token` embedded in a URI.
+The default **Ask on connect** mode keeps the token out of saved settings. The plaintext option is available for unattended connections, but stores the token in SQLTools user or workspace JSON. Use the token field. The connection assistant rejects a `motherduck_token` embedded in a URI or in `duckdbOptions` when saving a profile.
 
 Create and manage tokens using the [MotherDuck authentication guide](https://motherduck.com/docs/key-tasks/authenticating-and-connecting-to-motherduck/).
 
@@ -119,12 +119,16 @@ For connections that execute untrusted SQL, consider disabling extension auto-in
 
 ## Current SQLTools limits
 
+- SQLTools 0.28.6 retains the last result of a batch for export. To export an earlier result, run that statement separately.
+- DuckDB 1.5 omits default values from its macro catalog. The driver checks the signature DuckDB reports when preparing a call with too many arguments. If the signature cannot be verified, the driver reports an error to avoid silently dropping defaults.
 - SQLTools does not expose a driver cancellation API, so DuckDB's interrupt method cannot be connected to a cancel button.
 - SQLTools materializes the final result array. DuckDB can stream internally, but a large completed grid still consumes memory in the SQLTools process.
 - SQLTools has explorer context values for constraints, types, and sequences, but its typed definition APIs are less complete than the table, view, function, and index APIs.
 
 ## Troubleshooting
 
+- **Node runtime detection stalls:** set `sqltools.useNodeRuntime` to the absolute path of the Node executable on the SQLTools host, then reload the window.
+- **A workspace folder is ambiguous:** give each workspace folder a unique name or edit the connection to use an absolute path.
 - **The database is locked:** disconnect the process that has read/write access, or use Read Only when you only need to inspect the file.
 - **A read-only connection rejects a statement:** explorer queries work in read-only mode, but DDL, DML, `ATTACH` without a compatible mode, and some extension operations require write access.
 - **MotherDuck authentication fails:** reconnect and enter a current token, or edit the connection to replace its plaintext token. Do not add the token to the `md:` URI.

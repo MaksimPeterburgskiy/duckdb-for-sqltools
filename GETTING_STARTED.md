@@ -49,12 +49,13 @@ pnpm package
 
 Open the repository in VS Code and run the **Run Driver Extension** launch configuration. Its pre-launch task runs `pnpm compile`. Use the **pnpm: watch** task when you want the bundles rebuilt after each source change.
 
-The Extension Development Host needs SQLTools. Add a DuckDB connection there and inspect the **SQLTools** output channel for driver logs. The launch configuration sets `SQLTOOLS_DEBUG_PORT_LS=6099` for language-server debugging.
+The Extension Development Host needs SQLTools with `sqltools.useNodeRuntime` enabled or set to the Node executable path. Add a DuckDB connection there and inspect the **SQLTools** output channel for driver logs. The launch configuration sets `SQLTOOLS_DEBUG_PORT_LS=6099` for language-server debugging.
 
 ## Code map
 
-- `src/extension.ts`: SQLTools registration, connection migration, workspace path conversion, and credential resolution
+- `src/extension.ts`: SQLTools registration, connection migration, workspace-relative path storage, and token prompts
 - `src/ls/driver.ts`: SQLTools driver contract, `DuckDBInstance` and `DuckDBConnection` lifecycle, result conversion, explorer mapping, completion, and definitions
+- `src/ls/results.ts` and `src/ls/definitions.ts` handle result conversion and generated SQL for DuckDB 1.5
 - `src/ls/queries.ts`: metadata queries and fully qualified generated SQL
 - `connection.schema.json` and `ui.schema.json`: SQLTools Connection Assistant fields
 - `test/`: unit and native integration coverage
@@ -82,17 +83,17 @@ The canonical saved target is `database`. Keep reading `databaseFilePath` so con
 
 DuckDB options that restrict extensions or external access must be applied while creating the instance. Security settings cannot always be loosened after the instance starts. Tests that share the same cached database path must therefore use compatible instance options or close the prior instance first.
 
-The driver uses `sql_auto_complete()` only when the official `autocomplete` extension is already loaded, for example by trusted `initializationSql`. Merely requesting SQLTools completions never installs or loads that extension.
+The driver uses `sql_auto_complete()` only when the official `autocomplete` extension is already loaded, as it is by default in the pinned Node build. Merely requesting SQLTools completions never installs or loads that extension.
 
 ## Packaging and release
 
-`pnpm package` creates a VSIX without bundling a host-specific DuckDB binary. CI uploads the VSIX after the complete platform matrix passes.
+`pnpm package` creates a VSIX without bundling a host-specific DuckDB binary. After the platform matrix passes, CI runs `bash .github/scripts/check-vsix.sh ./*.vsix` on Ubuntu. It unpacks the artifact outside the checkout and executes a query through the bundled plugin using an isolated SQLTools data directory.
 
-GitHub releases are created with the manual **Release** workflow on `main`. Select a patch, minor, or major bump. The workflow commits the version bump together with a generated `CHANGELOG.md` section, reruns the complete platform matrix, packages and verifies the VSIX, attaches it and its SHA-256 checksum to a draft, then publishes the release and tag. A failed run leaves the draft in place and can be resumed by dispatching the same bump again.
+GitHub releases are created with the manual **Release** workflow on `main`. Select a patch, minor, or major bump. The workflow commits the version bump together with a generated `CHANGELOG.md` section, reruns the complete platform matrix, packages and verifies the VSIX, attaches it and its SHA-256 checksum to a draft, then publishes the release and tag. If a run fails after version preparation, use **Re-run failed jobs** to retain the release commit. Dispatching a new bump after `main` moves creates a different version.
 
 The release jobs use the protected `release` environment. It must provide the repository-scoped `RELEASE_TOKEN` secret, the `OVSX_PAT` secret (an [Open VSX access token](https://open-vsx.org/user-settings/tokens) for the `MaksimPeterburgskiy` namespace), and the `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` variables of an Azure user-assigned managed identity.
 
-After the platform matrix and packaging pass, the `publish-marketplaces` job publishes the checksum-verified VSIX to the Visual Studio Marketplace and Open VSX; only then is the GitHub release taken out of draft. A marketplace failure therefore leaves the draft in place, and dispatching the same bump resumes the release — both marketplace publishes skip versions that already exist. Marketplace authentication uses Entra ID workload identity federation instead of a PAT: the managed identity has a federated credential trusting this repository's `release` environment, and its Azure DevOps profile id (printed by the `Report marketplace identity` step) must be a Contributor member of the `MaksimPeterburgskiy` publisher. Open VSX publishing requires the signed Eclipse Foundation Open VSX Publisher Agreement on the account that owns the token.
+After the platform matrix and packaging pass, the `publish-marketplaces` job publishes the checksum-verified VSIX to the Visual Studio Marketplace and Open VSX; only then is the GitHub release taken out of draft. A marketplace failure leaves the draft in place. Both marketplace commands skip versions that already exist. Marketplace authentication uses Entra ID workload identity federation instead of a PAT: the managed identity has a federated credential trusting this repository's `release` environment, and its Azure DevOps profile id (printed by the `Report marketplace identity` step) must be a Contributor member of the `MaksimPeterburgskiy` publisher. Open VSX publishing requires the signed Eclipse Foundation Open VSX Publisher Agreement on the account that owns the token.
 
 Before approving a release, install the CI artifact on each supported platform, connect SQLTools to a temporary database, run `SELECT 1`, browse a table and view, disconnect, and confirm the file can be reopened by another process.
 

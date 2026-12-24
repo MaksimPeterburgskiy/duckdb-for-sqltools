@@ -9,7 +9,6 @@ import queryFactory from '@sqltools/base-driver/dist/lib/factory';
 import {
   containsLike,
   nonNegativeInteger,
-  qualifiedName,
   qualifiedRelationName,
   quoteIdentifier,
   quoteStringLiteral,
@@ -50,11 +49,11 @@ WHERE S.schema_name NOT IN ('information_schema', 'pg_catalog')
     NOT D.internal
     OR (
       D.database_name = 'temp'
-      AND EXISTS (
-        SELECT 1
-        FROM information_schema.tables AS TT
-        WHERE TT.table_catalog = 'temp'
-          AND TT.table_schema NOT IN ('information_schema', 'pg_catalog')
+      AND (
+        EXISTS (SELECT 1 FROM information_schema.tables WHERE table_catalog = 'temp')
+        OR EXISTS (SELECT 1 FROM duckdb_functions() WHERE database_name = 'temp' AND NOT internal)
+        OR EXISTS (SELECT 1 FROM duckdb_sequences() WHERE database_name = 'temp')
+        OR EXISTS (SELECT 1 FROM duckdb_types() WHERE database_name = 'temp' AND NOT internal)
       )
     )
   )
@@ -99,9 +98,20 @@ const columnIconSql = `CASE
   ELSE 'symbol-constant'
 END`;
 
+const snippetSql = (identifier: string) => `replace(
+  replace(
+    replace(${identifier}, chr(92), chr(92) || chr(92)),
+    '$', chr(92) || '$'
+  ),
+  '}', chr(92) || '}'
+)`;
+
+const columnSnippetSql = snippetSql(`concat('"', replace(C.column_name, '"', '""'), '"')`);
+
 const columnsSql = (table?: Partial<NSDatabase.ITable>): string => `
 SELECT
   C.column_name AS label,
+  ${columnSnippetSql} AS snippet,
   C.table_catalog AS database,
   C.table_schema AS schema,
   C.table_name AS "table",
@@ -188,14 +198,6 @@ const qualifiedIdentifierSql = `concat(
   '"."', replace(T.table_schema, '"', '""'),
   '"."', replace(T.table_name, '"', '""'), '"'
 )`;
-const qualifiedSnippetSql = `replace(
-  replace(
-    replace(${qualifiedIdentifierSql}, chr(92), chr(92) || chr(92)),
-    '$', chr(92) || '$'
-  ),
-  '}', chr(92) || '}'
-)`;
-
 const relationMetadataSql = `
   SELECT database_name, schema_name, table_name AS object_name, comment
   FROM duckdb_tables()
@@ -214,7 +216,7 @@ SELECT
   T.table_schema AS schema,
   '${type}' AS type,
   ${type === ContextValue.VIEW ? 'TRUE' : 'FALSE'} AS isView,
-  ${qualifiedSnippetSql} AS snippet,
+  ${snippetSql(qualifiedIdentifierSql)} AS snippet,
   RM.comment,
   RM.comment AS detail
 FROM information_schema.tables AS T
@@ -248,7 +250,7 @@ SELECT
     ELSE '${ContextValue.TABLE}'
   END AS type,
   T.table_type = 'VIEW' AS isView,
-  ${qualifiedSnippetSql} AS snippet,
+  ${snippetSql(qualifiedIdentifierSql)} AS snippet,
   RM.comment,
   RM.comment AS detail
 FROM information_schema.tables AS T
@@ -270,11 +272,19 @@ const tableFilterSql = (tables: NSDatabase.ITable[]): string => {
     return '';
   }
 
-  const filters = tables.map(table => `(
-    C.table_catalog = ${quoteStringLiteral(catalogOf(table))}
-    AND C.table_schema = ${quoteStringLiteral(table.schema)}
-    AND C.table_name = ${quoteStringLiteral(table.label)}
-  )`);
+  const filters = tables.map(table => {
+    const clauses = [`C.table_name = ${quoteStringLiteral(table.label)}`];
+    if (table.schema) clauses.push(`C.table_schema = ${quoteStringLiteral(table.schema)}`);
+    if (table.database) {
+      const qualifier = quoteStringLiteral(table.database);
+      // SQLTools' parser puts the preceding identifier (schema or catalog)
+      // in database when it supplies only a two-part relation.
+      clauses.push(table.schema
+        ? `C.table_catalog = ${qualifier}`
+        : `(C.table_schema = ${qualifier} OR C.table_catalog = ${qualifier})`);
+    }
+    return `(${clauses.join(' AND ')})`;
+  });
   return `AND (${filters.join(' OR ')})`;
 };
 
@@ -282,6 +292,7 @@ type SearchColumnsParams = { search: string; tables: NSDatabase.ITable[]; limit?
 const searchColumns = typedQuery<SearchColumnsParams, NSDatabase.IColumn>(queryFactory<SearchColumnsParams>`
 SELECT
   C.column_name AS label,
+  ${columnSnippetSql} AS snippet,
   C.table_catalog AS database,
   C.table_schema AS schema,
   C.table_name AS "table",
@@ -518,6 +529,7 @@ type DefinitionItem = {
   schema?: string;
   label?: string;
   name?: string;
+  functionType?: string;
   parent?: {
     database?: unknown;
     schema?: unknown;
@@ -550,22 +562,13 @@ const fetchDefinition = (item: DefinitionItem): string => {
       return `SELECT sql FROM duckdb_indexes() WHERE ${predicates}
         AND index_name = ${quoteStringLiteral(identity.name)} LIMIT 1`;
     case ContextValue.FUNCTION:
-      return `SELECT CASE
-          WHEN function_type IN ('macro', 'table_macro') THEN concat(
-            'CREATE MACRO ',
-            ${quoteStringLiteral(qualifiedName(identity.database, identity.schema, identity.name))},
-            '(', array_to_string(coalesce(parameters, []::VARCHAR[]), ', '), ') AS ',
-            CASE WHEN function_type = 'table_macro' THEN 'TABLE ' ELSE '' END,
-            macro_definition,
-            ';'
-          )
-          ELSE coalesce(macro_definition, concat(function_name, ' ', function_type))
-        END AS sql
+      return `SELECT database_name, schema_name, function_name, function_type,
+          parameters, parameter_types, macro_definition
         FROM duckdb_functions()
         WHERE ${predicates}
           AND function_name = ${quoteStringLiteral(identity.name)}
-        ORDER BY internal, function_oid
-        LIMIT 1`;
+          AND function_type = ${quoteStringLiteral(item.functionType || 'macro')}
+          AND NOT internal`;
     default:
       return 'SELECT NULL::VARCHAR AS sql WHERE FALSE';
   }
@@ -585,7 +588,7 @@ const insertQuery = (item: NSDatabase.ITable, columns: NSDatabase.IColumn[] = []
 
   const names = selectedColumns.map(column => `  ${snippetText(quoteIdentifier(nameOf(column.label, 'column')))}`);
   const values = selectedColumns.map((column, index) => {
-    const hint = snippetText(`${column.label}:${column.dataType}`);
+    const hint = snippetText(`${column.label}:${column.dataType}`.replace(/'/g, "''"));
     return `  '\${${index + 1}:${hint}}'`;
   });
   return `INSERT INTO ${relation} (\n${names.join(',\n')}\n) VALUES (\n${values.join(',\n')}\n);`;

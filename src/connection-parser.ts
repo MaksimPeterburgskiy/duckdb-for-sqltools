@@ -70,7 +70,8 @@ export function collapseWorkspacePath(value: string, context?: ConnectionParserC
   const folder = workspaceFolders(context)
     .filter(({ fsPath }) => isInside(fsPath, value))
     .sort((left, right) => right.fsPath.length - left.fsPath.length)[0];
-  if (!folder) return value;
+  if (!folder || !folder.name || folder.name.includes('}')
+    || workspaceFolders(context).some(other => other !== folder && other.name === folder.name)) return value;
 
   const relative = path.relative(folder.fsPath, value).split(path.sep).join('/');
   return relative
@@ -78,11 +79,17 @@ export function collapseWorkspacePath(value: string, context?: ConnectionParserC
     : `\${workspaceFolder:${folder.name}}`;
 }
 
-export function expandWorkspacePath(value: string, context?: ConnectionParserContext): string {
+export function expandWorkspacePath(
+  value: string, context?: ConnectionParserContext, forEdit = false,
+): string {
   const match = WORKSPACE_PATH.exec(value);
   if (!match) return value;
 
-  const folder = workspaceFolders(context).find(({ name }) => name === match[1]);
+  const matches = workspaceFolders(context).filter(({ name }) => name === match[1]);
+  // A profile must remain editable when its original workspace is unavailable.
+  if (forEdit && matches.length !== 1) return value;
+  if (matches.length > 1) throw new Error(`Workspace folder "${match[1]}" is ambiguous. Use an absolute path.`);
+  const [folder] = matches;
   if (!folder) {
     throw new Error(`Workspace folder "${match[1]}" is not open.`);
   }
@@ -118,7 +125,7 @@ function normalizeAccessMode(value: unknown): string {
 function normalizeMotherDuckTarget(value: unknown): string {
   if (typeof value !== 'string' || value.trim() === '') return 'md:';
   const target = value.trim();
-  return isMotherDuckDatabase(target) ? target : `md:${target}`;
+  return `md:${target.replace(/^md:/i, '')}`;
 }
 
 function cleanDuckDBOptions(
@@ -171,6 +178,9 @@ export function parseBeforeSaveConnection<T extends DuckDBConnectionInfo>(
     value => collapseWorkspacePath(value, context),
   );
   if (!saved.duckdbOptions) delete saved.duckdbOptions;
+  else if (Object.keys(saved.duckdbOptions).some(key => key.toLowerCase() === 'motherduck_token')) {
+    throw new Error('Use MotherDuck token storage instead of motherduck_token in DuckDB options.');
+  }
   if (typeof saved.initializationSql !== 'string' || saved.initializationSql.trim() === '') {
     delete saved.initializationSql;
   }
@@ -217,7 +227,7 @@ export function parseBeforeEditConnection<T extends DuckDBConnectionInfo>(
     : normalizeAccessMode(formData.accessMode);
 
   if (formData.connectionMethod === CONNECTION_METHODS.localFile && typeof storedDatabase === 'string') {
-    formData.database = expandWorkspacePath(storedDatabase, context);
+    formData.database = expandWorkspacePath(storedDatabase, context, true);
   } else if (formData.connectionMethod === CONNECTION_METHODS.motherDuck && typeof storedDatabase === 'string') {
     assertNoMotherDuckToken(storedDatabase);
     formData.motherDuckDatabase = storedDatabase.slice(3);
@@ -233,35 +243,34 @@ export function parseBeforeEditConnection<T extends DuckDBConnectionInfo>(
 
   formData.duckdbOptions = cleanDuckDBOptions(
     formData.duckdbOptions,
-    value => expandWorkspacePath(value, context),
+    value => expandWorkspacePath(value, context, true),
   );
   if (!formData.duckdbOptions) delete formData.duckdbOptions;
   delete formData.databaseFilePath;
   return formData as T & DuckDBConnectionInfo;
 }
 
-export function resolveConnectionPaths<T extends DuckDBConnectionInfo>(
-  connInfo: T,
+export function resolveConnectionPaths(
+  connInfo: DuckDBConnectionInfo,
   context?: ConnectionParserContext,
-): T & DuckDBConnectionInfo {
-  const resolved = copyConnection(connInfo);
-  const isLegacyConnection = resolved.database === undefined && resolved.databaseFilePath !== undefined;
-  const database = resolved.database ?? resolved.databaseFilePath;
+) {
+  const isLegacyConnection = connInfo.database === undefined && connInfo.databaseFilePath !== undefined;
+  let database = connInfo.database ?? connInfo.databaseFilePath;
+  if (connInfo.connectionMethod === CONNECTION_METHODS.inMemory) database = ':memory:';
+  else if (connInfo.connectionMethod === CONNECTION_METHODS.motherDuck || isMotherDuckDatabase(database)) {
+    database = normalizeMotherDuckTarget(database);
+  }
   if (typeof database !== 'string' || database.trim() === '') {
     throw new Error('Database is required.');
   }
   assertNoMotherDuckToken(database);
-  resolved.database = expandWorkspacePath(database, context);
-  resolved.databaseFilePath = resolved.database;
-  resolved.accessMode = resolved.accessMode === undefined && isLegacyConnection
-    ? ACCESS_MODES.readOnly
-    : normalizeAccessMode(resolved.accessMode);
-  resolved.duckdbOptions = cleanDuckDBOptions(
-    resolved.duckdbOptions,
-    value => expandWorkspacePath(value, context),
-  );
-  if (!resolved.duckdbOptions) delete resolved.duckdbOptions;
-  return resolved as T & DuckDBConnectionInfo;
+  return {
+    database: expandWorkspacePath(database, context),
+    accessMode: connInfo.accessMode === undefined && isLegacyConnection
+      ? ACCESS_MODES.readOnly
+      : normalizeAccessMode(connInfo.accessMode),
+    duckdbOptions: cleanDuckDBOptions(connInfo.duckdbOptions, value => expandWorkspacePath(value, context)),
+  };
 }
 
 export function isMotherDuckConnection(connInfo: DuckDBConnectionInfo): boolean {

@@ -243,16 +243,6 @@ describe('DuckDB metadata queries', () => {
       parent: table,
     } as any));
     expect(indexDefinition[0]?.sql).toContain('CREATE INDEX');
-    const macroDefinition = await rows(queries.fetchDefinition({
-      ...schema,
-      label: 'double it',
-      name: 'double it',
-      type: 'connection.function',
-    } as any));
-    expect(macroDefinition[0]?.sql).toContain(
-      'CREATE MACRO "attached.db"."odd schema"."double it"(x) AS',
-    );
-
     const keywords = await rows(queries.fetchKeywords().toString());
     expect(keywords).toContainEqual(expect.objectContaining({
       label: 'SELECT',

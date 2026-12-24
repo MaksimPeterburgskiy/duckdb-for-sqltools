@@ -83,6 +83,14 @@ describe('extension API', () => {
     });
   });
 
+  it.each([
+    { database: '${workspaceFolder:analytics}/data.db' },
+    { databaseFilePath: '/tmp/legacy.db' },
+  ])('preserves the stored fields SQLTools uses to identify %o', async connInfo => {
+    const api = await activateExtension();
+    expect(await api.resolveConnection?.({ connInfo } as never)).toEqual(connInfo);
+  });
+
   it('does not prompt for non-MotherDuck connections', async () => {
     const api = await activateExtension();
 
