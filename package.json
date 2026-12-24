@@ -2,7 +2,7 @@
   "name": "duckdb-for-sqltools",
   "displayName": "DuckDB for SQLTools",
   "description": "Query and explore DuckDB databases in VS Code with SQLTools",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "packageManager": "pnpm@11.29.1",
   "engines": {
     "vscode": "^1.87.0",
