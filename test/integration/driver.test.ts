@@ -82,6 +82,16 @@ describe('DuckDBDriver native lifecycle and results', () => {
     expect(row.timestamp_ns).toEqual(expect.any(String));
   });
 
+  it('preserves DuckDB 2 tuples and nanosecond timestamps in JSON results', async () => {
+    const driver = createDriver(':memory:');
+    const [result] = await driver.query(`
+      SELECT (42, NULL, [1, 2]) AS tuple_value,
+             TIMESTAMPTZ_NS '2026-01-01 00:00:00.123456789+00' AS instant
+    `);
+    expect(result.results[0].tuple_value).toEqual([42, null, [1, 2]]);
+    expect(result.results[0].instant).toMatch(/\.123456789[+-]/);
+  });
+
   it('keeps empty-result columns and deduplicates repeated result names', async () => {
     const driver = createDriver(':memory:');
     const [empty] = await driver.query('SELECT 1 AS present WHERE FALSE');
@@ -317,6 +327,7 @@ describe('DuckDBDriver native lifecycle and results', () => {
     const table = item as NSDatabase.ITable;
     const [group] = await driver.getChildrenForItem({ item: table });
     const columns = await driver.getChildrenForItem({ item: group, parent: table }) as NSDatabase.IColumn[];
+    expect(columns.map(column => column.label)).toEqual(['a', 'price, total', "O'Brien", 'double"quote']);
     const insert = await driver.getInsertQuery({ item: table, columns });
     expect(insert).toContain("O''Brien:VARCHAR");
     const filled = insert.replace(/\$\{1:[^}]+\}/, '4').replace(/\$\{2:[^}]+\}/, 'test');

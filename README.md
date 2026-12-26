@@ -39,6 +39,12 @@ To install a specific build instead, download the VSIX from a [GitHub release](h
 
 Use VS Code 1.87 or newer and install Node.js with npm on the machine running SQLTools. Node.js 22.18 or newer is recommended. On your first connection, accept SQLTools’ **Enable now** prompt and reload VS Code. You can also set `"sqltools.useNodeRuntime": true` in settings. Approve the prompt to install the matching native DuckDB package.
 
+### Upgrading to v3
+
+Keep your existing connections. Choose **Upgrade now** if SQLTools prompts you to update DuckDB. DuckDB 2 opens existing DuckDB 1.x files without converting them to the new format. **New files use DuckDB 2’s storage format by default** and older DuckDB versions cannot open them.
+
+For list operations, use `lambda x: x + 1` in place of `x -> x + 1`. See [DuckDB’s 2.0 migration notes](https://duckdb.org/docs/2.0/operations_manual/migration) for other SQL changes.
+
 ## Features
 
 ### Connections
@@ -109,7 +115,7 @@ Advanced connection settings map to DuckDB instance options:
 
 SQLTools results must be safe to pass through JSON. The driver uses the DuckDB Node API's JSON conversion instead of converting every `bigint` to a JavaScript `number`.
 
-Large integers, decimals, temporal values, UUIDs, blobs, and bit strings are displayed as strings when a JavaScript number or object would lose information. Lists and arrays remain arrays, structs remain objects, maps use key/value entries, and unions retain their tag and value.
+Large integers, decimals, temporal values, UUIDs, blobs, and bit strings are displayed as strings when a JavaScript number or object would lose information. Lists, arrays, and unnamed tuples appear as arrays, named structs appear as objects, maps use key/value entries, and unions retain their tag and value.
 
 ## DuckDB extensions and security
 
@@ -120,7 +126,7 @@ For connections that execute untrusted SQL, consider disabling extension auto-in
 ## Current SQLTools limits
 
 - SQLTools 0.28.6 retains the last result of a batch for export. To export an earlier result, run that statement separately.
-- DuckDB 1.5 omits default values from its macro catalog. The driver checks the signature DuckDB reports when preparing a call with too many arguments. If the signature cannot be verified, the driver reports an error to avoid silently dropping defaults.
+- DuckDB 2 omits default values from its macro catalog. The driver reads candidate signatures from the query planner without executing the macro. If the signature cannot be verified, the driver reports an error to avoid silently dropping defaults.
 - SQLTools does not expose a driver cancellation API, so DuckDB's interrupt method cannot be connected to a cancel button.
 - SQLTools materializes the final result array. DuckDB can stream internally, but a large completed grid still consumes memory in the SQLTools process.
 - SQLTools has explorer context values for constraints, types, and sequences, but its typed definition APIs are less complete than the table, view, function, and index APIs.

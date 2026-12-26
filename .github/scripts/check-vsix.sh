@@ -28,8 +28,9 @@ const Driver = drivers.get('DuckDB');
 const db = new Driver({ id: 'smoke', driver: 'DuckDB', database: ':memory:' }, async () => []);
 async function check() {
   await db.checkDependencies();
-  const [result] = await db.query('SELECT 42 AS answer');
-  assert.deepEqual(result.results, [{ answer: 42 }]);
+  const [result] = await db.query('SELECT version() AS engine, 42 AS answer');
+  const version = require('./package.json').devDependencies['@duckdb/node-api'];
+  assert.deepEqual(result.results, [{ engine: 'v' + version.split('-')[0], answer: 42 }]);
 }
 check().finally(() => db.close()).catch(error => {
   console.error(error);
