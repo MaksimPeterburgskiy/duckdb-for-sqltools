@@ -2,6 +2,10 @@
 
 Release notes for each published version also appear on [GitHub Releases](https://github.com/MaksimPeterburgskiy/duckdb-for-sqltools/releases).
 
+## 3.0.0
+
+- Upgrade the SQLTools driver to DuckDB 2.0.1 for v3 (#14)
+
 ## 2.0.4
 
 - Fix result data loss, workspace connections and generated SQL on DuckDB 1.5 (#13)
