@@ -21,29 +21,6 @@ function expressionEnd(text: string, start: number): number {
   return text.length;
 }
 
-// In 1.5, information_schema.is_generated is always NULL and column_default
-// conflates generated expressions with writable defaults. Only the canonical
-// CREATE TABLE distinguishes them. Match the clause outside quotes and types.
-export function generatedColumns(ddl: string): Set<string> {
-  const generated = new Set<string>();
-  if (!ddl.includes(' GENERATED ALWAYS AS(')) return generated;
-  const tokens = /"(?:""|[^"])*"|'(?:''|[^'])*'|[(),]| GENERATED ALWAYS AS\(|[^\s"',()]+/g;
-  let depth = 0;
-  let column = '';
-  for (const [token] of ddl.matchAll(tokens)) {
-    if (token === '(') depth++;
-    else if (token === ')') depth--;
-    else if (token === ' GENERATED ALWAYS AS(') {
-      if (depth === 1) generated.add(column);
-      depth++;
-    } else if (depth === 1) {
-      if (token === ',') column = '';
-      else if (!column) column = token.startsWith('"') ? token.slice(1, -1).replace(/""/g, '"') : token;
-    }
-  }
-  return generated;
-}
-
 export interface MacroDefinition {
   database_name: string;
   schema_name: string;
@@ -54,30 +31,31 @@ export interface MacroDefinition {
   macro_definition: string;
 }
 
-// duckdb_functions() omits defaults. The 1.5 binder's FormatMacroFunction
-// includes them in overload candidates. Prepare an impossible arity without
-// executing the macro, then verify each name and type against the catalog.
+// duckdb_functions() omits defaults. Planning a call with too many arguments
+// exposes the signatures without running the macro. DuckDB 2 aborts an active
+// transaction on a failed prepare, so collect the binder error as JSON instead.
 async function candidateSignatures(connection: DuckDBConnection, name: string, macros: MacroDefinition[]) {
   const arity = Math.max(...macros.map(m => m.parameters.length)) + 1;
   const from = macros[0].function_type === 'table_macro' ? '* FROM ' : '';
+  const query = `SELECT ${from}${name}(${Array(arity).fill('NULL').join(', ')})`;
+  const reader = await connection.runAndReadAll(
+    "SELECT system.main.json_serialize_plan(?::VARCHAR) ->> 'error_message' AS message",
+    [query],
+  );
   try {
-    const statement = await connection.prepare(`EXPLAIN SELECT ${from}${name}(${Array(arity).fill('NULL').join(', ')})`);
-    statement.destroySync();
-  } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    const message: string = error.message.startsWith('{')
-      ? JSON.parse(error.message).exception_message
-      : error.message;
+    const message = reader.getRowObjectsJson()[0]?.message;
     const marker = '\nCandidate macros:\n\t';
-    const index = message.indexOf(marker);
-    if (index < 0) throw error;
-    return message.slice(index + marker.length).split(/\n\nLINE \d+:/)[0].split('\n\t');
+    if (typeof message !== 'string' || !message.includes(marker)) return [];
+    return message.slice(message.indexOf(marker) + marker.length).split('\n\t');
+  } finally {
+    reader.closeSync();
   }
-  return [];
 }
 
 function signature(macro: MacroDefinition, candidate: string): string | undefined {
-  const prefix = macro.function_name + '(';
+  // DuckDB 2 quotes the macro name when it contains spaces or is a keyword.
+  const name = candidate.startsWith('"') ? quoteIdentifier(macro.function_name) : macro.function_name;
+  const prefix = name + '(';
   if (!candidate.startsWith(prefix)) return;
   let offset = prefix.length;
   const params: string[] = [];

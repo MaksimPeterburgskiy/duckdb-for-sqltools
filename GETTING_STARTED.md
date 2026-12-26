@@ -55,7 +55,7 @@ The Extension Development Host needs SQLTools with `sqltools.useNodeRuntime` ena
 
 - `src/extension.ts`: SQLTools registration, connection migration, workspace-relative path storage, and token prompts
 - `src/ls/driver.ts`: SQLTools driver contract, `DuckDBInstance` and `DuckDBConnection` lifecycle, result conversion, explorer mapping, completion, and definitions
-- `src/ls/results.ts` and `src/ls/definitions.ts` handle result conversion and generated SQL for DuckDB 1.5
+- `src/ls/results.ts` and `src/ls/definitions.ts` handle result conversion and macro definitions for DuckDB 2
 - `src/ls/queries.ts`: metadata queries and fully qualified generated SQL
 - `connection.schema.json` and `ui.schema.json`: SQLTools Connection Assistant fields
 - `test/`: unit and native integration coverage
@@ -89,7 +89,7 @@ The driver uses `sql_auto_complete()` only when the official `autocomplete` exte
 
 `pnpm package` creates a VSIX without bundling a host-specific DuckDB binary. After the platform matrix passes, CI runs `bash .github/scripts/check-vsix.sh ./*.vsix` on Ubuntu. It unpacks the artifact outside the checkout and executes a query through the bundled plugin using an isolated SQLTools data directory.
 
-GitHub releases are created with the manual **Release** workflow on `main`. Select a patch, minor, or major bump. The workflow commits the version bump together with a generated `CHANGELOG.md` section, reruns the complete platform matrix, packages and verifies the VSIX, attaches it and its SHA-256 checksum to a draft, then publishes the release and tag. If a run fails after version preparation, use **Re-run failed jobs** to retain the release commit. Dispatching a new bump after `main` moves creates a different version.
+Leave the manifest version at the last published release until the workflow runs. GitHub releases are created with the manual **Release** workflow on `main`. Select a patch, minor, or major bump. The workflow commits the version bump together with a generated `CHANGELOG.md` section, reruns the complete platform matrix, packages and verifies the VSIX, attaches it and its SHA-256 checksum to a draft, then publishes the release and tag. If a run fails after version preparation, use **Re-run failed jobs** to retain the release commit. Dispatching a new bump after `main` moves creates a different version.
 
 The release jobs use the protected `release` environment. It must provide the repository-scoped `RELEASE_TOKEN` secret, the `OVSX_PAT` secret (an [Open VSX access token](https://open-vsx.org/user-settings/tokens) for the `MaksimPeterburgskiy` namespace), and the `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` variables of an Azure user-assigned managed identity.
 

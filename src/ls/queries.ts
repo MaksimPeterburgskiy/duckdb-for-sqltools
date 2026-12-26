@@ -118,6 +118,7 @@ SELECT
   C.data_type AS dataType,
   C.is_nullable = 'YES' AS isNullable,
   C.column_default AS defaultValue,
+  C.is_generated = 'ALWAYS' AS isGenerated,
   DC.comment,
   EXISTS (
     SELECT 1
@@ -299,6 +300,7 @@ SELECT
   C.data_type AS dataType,
   C.is_nullable = 'YES' AS isNullable,
   C.column_default AS defaultValue,
+  C.is_generated = 'ALWAYS' AS isGenerated,
   DC.comment,
   '${ContextValue.COLUMN}' AS type,
   '${ContextValue.NO_CHILD}' AS childType,
@@ -579,9 +581,11 @@ const snippetText = (value: string): string => value
   .replace(/\$/g, '\\$')
   .replace(/}/g, '\\}');
 
-const insertQuery = (item: NSDatabase.ITable, columns: NSDatabase.IColumn[] = []): string => {
+type DuckDBColumn = NSDatabase.IColumn & { isGenerated?: boolean };
+
+const insertQuery = (item: NSDatabase.ITable, columns: DuckDBColumn[] = []): string => {
   const relation = snippetText(qualifiedRelationName(item));
-  const selectedColumns = Array.isArray(columns) ? columns : [];
+  const selectedColumns = Array.isArray(columns) ? columns.filter(column => !column.isGenerated) : [];
   if (selectedColumns.length === 0) {
     return `INSERT INTO ${relation} DEFAULT VALUES;`;
   }

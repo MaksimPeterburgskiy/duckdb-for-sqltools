@@ -15,7 +15,7 @@ import type {
 } from '@duckdb/node-api';
 import keywordsCompletion from './keywords';
 import queries from './queries';
-import { generatedColumns, macroDefinition, type MacroDefinition } from './definitions';
+import { macroDefinition, type MacroDefinition } from './definitions';
 import { readResults } from './results';
 import { qualifiedName } from './sql';
 import { devDependencies } from '../../package.json';
@@ -262,7 +262,7 @@ export default class DuckDBDriver
     sql: string,
     requestId: string = randomUUID(),
   ): Promise<NSDatabase.IResult[]> {
-    // DuckDB 1.5's native extractor throws "Error in native callback" for
+    // DuckDB's native extractor throws "Error in native callback" for
     // empty input. Leave strings, unterminated comments and actual SQL to it.
     const leadingTrivia = /[;\s]+|--[^\r\n]*|\/\*[\s\S]*?\*\//y;
     while (leadingTrivia.lastIndex < sql.length && leadingTrivia.test(sql)) {
@@ -455,10 +455,7 @@ export default class DuckDBDriver
     item,
     columns,
   }: Arg0<IConnectionDriver['getInsertQuery']>): Promise<string> {
-    if (!columns?.length) return this.queries.insertQuery(item);
-    const ddl = await this.getDefinitionForItem({ item });
-    const generated = generatedColumns(ddl);
-    return this.queries.insertQuery(item, columns.filter(column => !generated.has(column.label)));
+    return this.queries.insertQuery(item, columns);
   }
 
   public getStaticCompletions = async () => {
